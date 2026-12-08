@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "Se usar a Oficina de Dimensões, cite-a assim."
+title: "Oficina de Dimensões: rankings situados de periódicos científicos a partir de dados abertos"
+type: software
+authors:
+  - family-names: "Matos"
+    given-names: "João Carlos Silva de Oliveira"
+    affiliation: "Universidade de Brasília (UnB)"
+    # orcid: "https://orcid.org/0000-0000-0000-0000"
+version: "0.40"
+date-released: "2026-12-08"
+license: MIT
+url: "https://joaovaljoao.github.io/oficina-dimensoes/"
+repository-code: "https://github.com/joaovaljoao/oficina-dimensoes"
+keywords:
+  - scientometrics
+  - journal evaluation
+  - responsible metrics
+  - OpenAlex
+  - open science
+abstract: >-
+  Página para montar rankings multidimensionais e situados de periódicos científicos
+  a partir do OpenAlex (snapshot 2026_09; 97.682 periódicos com 30 ou mais itens
+  citáveis em 2016–2025). Parte da tese de doutorado em Ciência da Informação na
+  Universidade de Brasília.
