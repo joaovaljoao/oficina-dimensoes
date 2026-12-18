@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oficina de Dimensões · Avaliação de revistas pela comunidade</title>
+<!--
+  Página da avaliação de revistas pela comunidade (v1).
+  Toda a lógica sensível fica no Worker (avaliacao-worker/): login ORCID, elegibilidade,
+  HMAC e gravação. Esta página só mostra o formulário e fala com a API.
+  A sessão (cifrada pelo Worker) fica no sessionStorage desta aba e expira em 30 minutos.
+-->
+<style>
+  :root { --fg:#1d2433; --muted:#5b6475; --line:#d9dde5; --bg:#f6f7f9; --card:#fff;
+          --acc:#2f6b4f; --warn:#8a5a00; --warnbg:#fff6e0; --err:#a32020; --orcid:#a6ce39; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width:860px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:0 0 10px; } h3 { font-size:15px; margin:18px 0 6px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin:14px 0; }
+  .aviso { background:var(--warnbg); border-color:#f0d99a; color:var(--warn); }
+  .erro { color:var(--err); } .muted { color:var(--muted); font-size:13px; }
+  button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:8px; padding:7px 14px; cursor:pointer; }
+  button.prim { background:var(--acc); color:#fff; border-color:var(--acc); }
+  button.orcid { border-color:var(--orcid); font-weight:600; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  input[type=text] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; }
+  select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; max-width:100%; }
+  .linha { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .item { margin:12px 0; } .item .p { margin-bottom:4px; }
+  .opcoes label { margin-right:12px; white-space:nowrap; display:inline-block; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; } td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .tag { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px; background:#e3f1e8; color:var(--acc); }
+  ul.termo { padding-left:18px; margin:6px 0; } ul.termo li { margin:4px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Avaliação de revistas pela comunidade</h1>
+  <p class="sub">Oficina de Dimensões · pode avaliar quem tem ORCID com ao menos um trabalho com DOI na nossa base</p>
+
+  <section class="card" id="sec-login">
+    <h2>1. Entrar com ORCID</h2>
+    <div id="deslogado">
+      <p class="muted">O ORCID serve só para conferirmos que você tem trabalho com DOI na nossa base. Nenhum dado do seu registro é lido.</p>
+      <button class="orcid" id="btn-entrar">Entrar com ORCID</button>
+    </div>
+    <div id="logado" hidden class="linha">
+      <span class="tag">autenticado pelo ORCID</span>
+      <span class="muted" id="expira"></span>
+      <button id="btn-sair">Sair</button>
+    </div>
+    <p class="erro" id="erro-login"></p>
+  </section>
+
+  <section class="card" id="sec-termo" hidden>
+    <h2>2. Antes de começar</h2>
+    <ul class="termo" id="termo"></ul>
+    <label><input type="checkbox" id="aceite"> Li e concordo em participar.</label>
+  </section>
+
+  <section class="card" id="sec-form" hidden>
+    <h2>3. Sua avaliação</h2>
+    <div id="sem-revistas" hidden>
+      <p>Não encontramos na nossa base trabalhos com DOI associados a este ORCID. Por isso a avaliação não está
+        disponível para você. Se você publicou com DOI e o ORCID não aparece, pode ser que o trabalho ainda não
+        esteja vinculado ao seu ORCID no OpenAlex.</p>
+    </div>
+    <div id="com-revistas" hidden>
+      <div class="linha"><label>Buscar revista (nome ou ISSN): <input type="text" id="busca" size="40" autocomplete="off"></label></div>
+      <div class="linha" style="margin-top:6px"><select id="sel-revista" size="6" style="min-width:320px"></select></div>
+      <p class="muted" id="estado-voto"></p>
+      <form id="form" hidden></form>
+      <p class="aviso card" id="aviso-equipe" hidden>Avaliações de quem faz ou fez parte da equipe editorial são
+        guardadas à parte e não entram nos resultados públicos.</p>
+      <div class="linha">
+        <button class="prim" id="btn-enviar">Enviar avaliação</button>
+        <button id="btn-apagar" hidden>Apagar meu voto nesta revista</button>
+        <span id="msg" class="muted"></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Resultados</h2>
+    <p class="muted" id="res-nota"></p>
+    <div id="resultados"><p class="muted">Carregando…</p></div>
+  </section>
+</main>
+
+<script src="config_avaliacao_v1.js"></script>
+<script>
+"use strict";
+const API = window.CONFIG_AVALIACAO.WORKER_URL;
+const K_SESSAO = "oficina_avaliacao_sessao";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let FORM = null, CATALOGO = [];   // CATALOGO: [{issn, nome}] das revistas da Oficina
+
+// ---------- chamadas à API ----------
+async function api(caminho, opcoes = {}) {
+  const sessao = sessionStorage.getItem(K_SESSAO);
+  const r = await fetch(API + caminho, {
+    cache: "no-store",                  // resultados e votos sempre atualizados
+    ...opcoes,
+    headers: { ...(opcoes.body ? { "Content-Type": "application/json" } : {}),
+               ...(sessao ? { Authorization: "Bearer " + sessao } : {}) }
+  });
+  const dados = await r.json().catch(() => ({}));
+  if (r.status === 401) { sessionStorage.removeItem(K_SESSAO); await telaLogin(); }
+  if (!r.ok) throw new Error(dados.erro || `erro ${r.status}`);
+  return dados;
+}
+
+// ---------- retorno do login (o Worker devolve #sessao=... ou #erro=...) ----------
+function lerRetorno() {
+  if (!location.hash) return;
+  const f = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", location.pathname);    // tira o token da barra de endereço
+  if (f.get("sessao")) sessionStorage.setItem(K_SESSAO, f.get("sessao"));
+  const msgs = { login_recusado: "O login no ORCID foi cancelado.", state_invalido: "O login expirou. Tente de novo.",
+                 troca_falhou: "O ORCID não confirmou o login. Tente de novo.", orcid_ausente: "O ORCID não informou o identificador." };
+  if (f.get("erro")) $("erro-login").textContent = msgs[f.get("erro")] || "Não foi possível entrar.";
+}
+
+// ---------- telas ----------
+async function telaLogin() {
+  const logado = Boolean(sessionStorage.getItem(K_SESSAO));
+  $("deslogado").hidden = logado; $("logado").hidden = !logado;
+  $("sec-termo").hidden = !logado; $("sec-form").hidden = !logado || !$("aceite").checked;
+}
+
+function montarTermo() {
+  $("termo").innerHTML = FORM.consentimento.map(t => `<li>${esc(t)}</li>`).join("");
+}
+
+// O item se aplica ao vínculo escolhido? (mesma regra do Worker)
+const aplica = (it, v) => it.para === "todos" || (v && it.para.includes(v));
+const vinculoAtual = () => document.querySelector('input[name="V"]:checked')?.value || "";
+
+function montarFormulario() {
+  const esc5 = FORM.escala;
+  let html = "";
+  for (const b of FORM.blocos) {
+    html += `<div data-bloco="${b.id}"><h3>${esc(b.titulo)}</h3>${b.nota ? `<p class="muted">${esc(b.nota)}</p>` : ""}`;
+    for (const it of FORM.itens.filter(i => i.bloco === b.id)) {
+      const ops = it.tipo === "escala"
+        ? [...Array(esc5.max - esc5.min + 1)].map((_, k) => esc5.min + k).concat(it.extra ? [it.extra] : [])
+        : it.opcoes;
+      html += `<div class="item" data-item="${it.id}"><div class="p">${esc(it.pergunta)}${it.tipo === "escala"
+        ? ` <span class="muted">(${esc5.min} = ${esc(esc5.rotulos[esc5.min])}, ${esc5.max} = ${esc(esc5.rotulos[esc5.max])})</span>` : ""}</div>
+        <div class="opcoes">${ops.map(o => `<label><input type="radio" name="${it.id}" value="${esc(o)}"> ${esc(it.rotulos?.[o] || o)}</label>`).join("")}</div></div>`;
+    }
+    html += "</div>";
+  }
+  $("form").innerHTML = html;
+  $("form").onchange = mostrarItens;
+  mostrarItens();
+}
+
+// Mostra só os itens que se aplicam ao vínculo marcado; esconde blocos vazios
+function mostrarItens() {
+  const v = vinculoAtual();
+  for (const it of FORM.itens) {
+    const el = document.querySelector(`[data-item="${it.id}"]`);
+    el.hidden = it.id !== "V" && !aplica(it, v);
+  }
+  for (const b of FORM.blocos) {
+    const bl = document.querySelector(`[data-bloco="${b.id}"]`);
+    bl.hidden = ![...bl.querySelectorAll("[data-item]")].some(e => !e.hidden);
+  }
+  $("aviso-equipe").hidden = v !== "equipe";
+}
+
+function lerRespostas() {
+  const r = {}, v = vinculoAtual();
+  if (!v) return { faltando: "o seu vínculo com a revista" };
+  for (const it of FORM.itens) {
+    if (!aplica(it, v)) continue;        // itens que não se aplicam não são enviados
+    const m = document.querySelector(`input[name="${it.id}"]:checked`);
+    if (!m) return { faltando: it.pergunta };
+    r[it.id] = (it.tipo === "escala" && /^\d+$/.test(m.value)) ? Number(m.value) : m.value;
+  }
+  return { r };
+}
+
+function preencher(respostas) {
+  document.querySelectorAll("#form input").forEach(i => i.checked = false);
+  for (const [k, v] of Object.entries(respostas || {})) {
+    const i = document.querySelector(`input[name="${k}"][value="${CSS.escape(String(v))}"]`);
+    if (i) i.checked = true;
+  }
+  mostrarItens();
+}
+
+async function carregarRevistas() {
+  const d = await api("/api/elegibilidade");
+  $("expira").textContent = `Sessão válida até ${new Date(d.expira_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.`;
+  $("sem-revistas").hidden = d.elegivel; $("com-revistas").hidden = !d.elegivel;
+  if (d.elegivel && !CATALOGO.length) await carregarCatalogo();
+}
+
+// Lista de revistas: o mesmo arquivo público da Oficina (dados/revistas.json)
+async function carregarCatalogo() {
+  const r = await fetch(window.CONFIG_AVALIACAO.REVISTAS_URL);
+  const d = await r.json();
+  CATALOGO = d.issn.map((issn, i) => ({ issn, nome: d.nome[i], busca: (d.nome[i] + " " + issn).toLowerCase() }));
+  filtrar();
+}
+function filtrar() {
+  const q = $("busca").value.trim().toLowerCase();
+  const achadas = (q ? CATALOGO.filter(r => r.busca.includes(q)) : CATALOGO).slice(0, 50);
+  const atual = $("sel-revista").value;
+  $("sel-revista").innerHTML = achadas.map(r => `<option value="${esc(r.issn)}">${esc(r.nome)} (${esc(r.issn)})</option>`).join("");
+  if (achadas.some(r => r.issn === atual)) $("sel-revista").value = atual;
+}
+
+async function carregarVoto() {
+  const rev = $("sel-revista").value; if (!rev) { $("form").hidden = true; return; }
+  $("form").hidden = false;
+  const d = await api("/api/voto?revista=" + encodeURIComponent(rev));
+  preencher(d.respostas);
+  $("btn-apagar").hidden = !d.respostas;
+  $("estado-voto").textContent = d.respostas
+    ? `Você já avaliou esta revista (${d.mes}). Enviar de novo substitui a avaliação anterior.` : "";
+}
+
+async function carregarResultados() {
+  try {
+    const d = await api("/api/resultados");
+    $("res-nota").textContent = `Só aparecem revistas com pelo menos ${d.n_minimo} avaliações, sem contar a equipe editorial. Médias de 1 a 5; "–" quando o item teve menos de ${d.n_minimo} respostas.`;
+    const escalas = FORM.itens.filter(i => i.tipo === "escala");
+    if (!d.revistas.length) { $("resultados").innerHTML = '<p class="muted">Nenhuma revista atingiu o mínimo ainda.</p>'; return; }
+    $("resultados").innerHTML = `<table><thead><tr><th>Revista</th><th>Avaliações</th>
+      ${escalas.map(i => `<th title="${esc(i.pergunta)}">${esc(i.id)}</th>`).join("")}</tr></thead><tbody>
+      ${d.revistas.map(r => `<tr><td>${esc(r.nome)}</td><td class="num">${r.n}</td>
+        ${escalas.map(i => `<td class="num">${r.itens[i.id].media == null || r.itens[i.id].oculto ? "–"
+          : r.itens[i.id].media.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</td>`).join("")}</tr>`).join("")}
+      </tbody></table>
+      <p class="muted">${escalas.map(i => `${esc(i.id)}: ${esc(i.pergunta)}`).join(" · ")}</p>`;
+  } catch (e) { $("resultados").innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
+}
+
+// ---------- eventos ----------
+$("btn-entrar").onclick = () => location.assign(API + "/login");
+$("btn-sair").onclick = () => { sessionStorage.removeItem(K_SESSAO); $("aceite").checked = false; telaLogin(); };
+$("aceite").onchange = async () => { await telaLogin(); if ($("aceite").checked) await carregarRevistas(); };
+$("sel-revista").onchange = () => carregarVoto().catch(e => $("msg").textContent = e.message);
+$("busca").oninput = filtrar;
+$("form").onsubmit = (e) => e.preventDefault();
+$("btn-enviar").onclick = async () => {
+  const { r, faltando } = lerRespostas();
+  if (faltando) { $("msg").textContent = `Falta responder: ${faltando}`; return; }
+  $("btn-enviar").disabled = true;
+  try {
+    const d = await api("/api/voto", { method: "POST",
+      body: JSON.stringify({ revista: $("sel-revista").value, respostas: r, consentimento: $("aceite").checked }) });
+    $("msg").textContent = d.substituiu ? "Avaliação atualizada." : "Avaliação registrada. Obrigado!";
+    await carregarVoto(); await carregarResultados();
+  } catch (e) { $("msg").textContent = e.message; }
+  finally { $("btn-enviar").disabled = false; }
+};
+$("btn-apagar").onclick = async () => {
+  try {
+    await api("/api/voto?revista=" + encodeURIComponent($("sel-revista").value), { method: "DELETE" });
+    $("msg").textContent = "Sua avaliação desta revista foi apagada.";
+    await carregarVoto(); await carregarResultados();
+  } catch (e) { $("msg").textContent = e.message; }
+};
+
+(async () => {
+  lerRetorno();
+  try {
+    FORM = await api("/api/formulario");
+    montarTermo(); montarFormulario();
+  } catch (e) { $("erro-login").textContent = "Não foi possível falar com o servidor: " + e.message; }
+  await telaLogin();
+  await carregarResultados();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+# Configuração do Worker da avaliação de revistas (v3: igual à v2, mas aponta para a tabela
+# pseudonimizada fora do BigQuery, tese_2609_orcid_revista_v3; o código continua o worker_v2.js)
+# Use com: npx wrangler <comando> --config wrangler_v3.toml
+# Antes do primeiro deploy:
+#   1. wrangler d1 create oficina-avaliacao   -> copie o database_id abaixo
+#   2. preencha ORCID_CLIENT_ID e confira as URLs
+#   3. wrangler secret put ... --config wrangler_v3.toml para: ORCID_CLIENT_SECRET,
+#      HMAC_SECRET, SESSAO_SECRET, ELEG_SECRET e GCP_SA_KEY (o JSON inteiro da conta de serviço)
+name = "oficina-avaliacao"
+main = "src/worker_v2.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# sandbox para testes; troque por https://orcid.org na versão real
+ORCID_BASE = "https://sandbox.orcid.org"
+ORCID_CLIENT_ID = "APP-PREENCHER"
+# endereço do próprio Worker + /callback (é o Redirect URI cadastrado no ORCID)
+CALLBACK_URL = "https://oficina-avaliacao.SUA-CONTA.workers.dev/callback"
+# para onde o login volta, e quem pode chamar a API
+PAGINA_URL = "https://joaovaljoao.github.io/oficina-dimensoes/avaliacao/"
+ORIGEM_PERMITIDA = "https://joaovaljoao.github.io"
+N_MINIMO = "5"
+# projeto do Google Cloud que paga as consultas, e a tabela de elegibilidade
+GCP_PROJETO = "multiobs"
+BQ_TABELA = "multiobs.userdb_joao_carlos_matos.tese_2609_orcid_revista_v3"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "oficina-avaliacao"
+database_id = "PREENCHER-DEPOIS-DO-wrangler-d1-create"
