@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oficina de Dimensões · Avaliação anônima de revistas (protótipo v1)</title>
+<!--
+  Protótipo v1 — prova de conceito, sem servidor.
+  Mostra os três passos da ideia:
+    1. Login com ORCID (OpenID Connect, fluxo implícito, escopo "openid",
+       que roda inteiro no navegador; o ORCID só aceita esse fluxo para
+       autenticação, que é exatamente o que precisamos).
+    2. Elegibilidade: só vota em uma revista quem tem work com DOI nela
+       NA NOSSA BASE (aqui, um extrato fictício em elegibilidade_demo_v1.js).
+    3. Voto anônimo: o voto é guardado só sob a chave HMAC(segredo, ORCID|revista);
+       um voto por pessoa e revista; resultado exibido só com >= N votos.
+  LIMITAÇÃO PRINCIPAL DA DEMO: a "urna" e o segredo do HMAC ficam no
+  localStorage deste navegador. Na produção, as duas coisas ficam num servidor
+  (ver README_v1.md). Por isso a demo prova o fluxo, não a segurança.
+-->
+<style>
+  :root { --fg:#1d2433; --muted:#5b6475; --line:#d9dde5; --bg:#f6f7f9; --card:#fff;
+          --acc:#2f6b4f; --warn:#8a5a00; --warnbg:#fff6e0; --err:#a32020; --orcid:#a6ce39; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width:860px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  h2 { font-size:17px; margin:0 0 10px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin:14px 0; }
+  .aviso { background:var(--warnbg); border-color:#f0d99a; color:var(--warn); }
+  .erro { color:var(--err); }
+  .muted { color:var(--muted); font-size:13px; }
+  button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:8px; padding:7px 14px; cursor:pointer; }
+  button.prim { background:var(--acc); color:#fff; border-color:var(--acc); }
+  button.orcid { background:#fff; border-color:var(--orcid); font-weight:600; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  input[type=text], select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; }
+  .linha { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .passo { display:inline-block; width:22px; height:22px; border-radius:50%; background:var(--acc); color:#fff;
+           text-align:center; font-size:13px; line-height:22px; margin-right:6px; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .escala label { margin-right:10px; white-space:nowrap; }
+  .dim { margin:10px 0; }
+  code, .mono { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12.5px; word-break:break-all; }
+  .tag { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px; background:#eef1f5; color:var(--muted); }
+  .tag.ok { background:#e3f1e8; color:var(--acc); }
+  .tag.sim { background:var(--warnbg); color:var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Avaliação anônima de revistas pela comunidade</h1>
+  <p class="sub">Oficina de Dimensões · protótipo v1 (prova de conceito, sem servidor, dados fictícios)</p>
+
+  <div class="card aviso" id="aviso-demo">
+    <strong>Isto é uma demonstração.</strong> A elegibilidade vem de um extrato fictício e os votos ficam
+    guardados só neste navegador. Nada é enviado a servidor algum.
+  </div>
+
+  <!-- ============ PASSO 1: LOGIN ============ -->
+  <section class="card" id="sec-login">
+    <h2><span class="passo">1</span>Identificação pelo ORCID</h2>
+    <div id="login-deslogado">
+      <div class="linha">
+        <button class="orcid" id="btn-orcid">Entrar com ORCID</button>
+        <span class="muted" id="orcid-info"></span>
+      </div>
+      <details style="margin-top:12px" id="det-sim">
+        <summary>Modo simulação (sem autenticação real)</summary>
+        <p class="muted">Digite um ORCID do extrato de demonstração para simular o login. Ex.:
+          <code>0000-0002-1825-0097</code> (Josiah Carberry, pessoa fictícia do ORCID),
+          <code>0000-0000-0000-001X</code>, <code>0000-0000-0000-0028</code>,
+          <code>0000-0000-0000-0036</code>, <code>0000-0000-0000-0044</code> (não publicou).</p>
+        <div class="linha">
+          <input type="text" id="sim-orcid" placeholder="0000-0000-0000-0000" size="22">
+          <button id="btn-sim">Simular login</button>
+        </div>
+      </details>
+    </div>
+    <div id="login-logado" hidden>
+      <div class="linha">
+        <span>Identificado como <strong class="mono" id="orcid-atual"></strong></span>
+        <span class="tag" id="tag-modo"></span>
+        <button id="btn-sair">Sair</button>
+      </div>
+      <p class="muted" id="login-detalhe"></p>
+    </div>
+    <p class="erro" id="login-erro"></p>
+  </section>
+
+  <!-- ============ PASSO 2: ELEGIBILIDADE + VOTO ============ -->
+  <section class="card" id="sec-voto">
+    <h2><span class="passo">2</span>Revistas em que você pode votar</h2>
+    <p class="muted">Regra: só avalia uma revista quem tem ao menos um trabalho com DOI publicado nela,
+      conforme a nossa base (OpenAlex/multiobs), e não conforme o registro do ORCID.</p>
+    <div id="voto-conteudo"><p class="muted">Faça o login no passo 1.</p></div>
+  </section>
+
+  <!-- ============ PASSO 3: RESULTADOS ============ -->
+  <section class="card">
+    <h2><span class="passo">3</span>Resultados (só com ≥ <span id="nmin"></span> votos)</h2>
+    <div id="resultados"></div>
+  </section>
+
+  <!-- ============ TRANSPARÊNCIA: O QUE FICA GUARDADO ============ -->
+  <section class="card">
+    <h2>O que fica guardado na "urna"</h2>
+    <p class="muted">Cada voto é guardado sob uma chave HMAC-SHA256(segredo, ORCID + "|" + revista).
+      Sem o segredo, a chave não revela o ORCID; com o mesmo ORCID e a mesma revista, a chave se repete,
+      o que impede votar duas vezes (um novo voto substitui o anterior). A data é guardada só como dia.</p>
+    <div id="urna"></div>
+    <div class="linha" style="margin-top:10px">
+      <button id="btn-limpar">Apagar todos os votos da demo</button>
+    </div>
+  </section>
+</main>
+
+<script src="config_v1.js"></script>
+<script src="elegibilidade_demo_v1.js"></script>
+<script>
+"use strict";
+// =====================================================================
+// Parâmetros e utilidades
+// =====================================================================
+const CFG = window.CONFIG_VOTO;
+const ELEG = window.ELEGIBILIDADE_DEMO;
+const BASE_ORCID = CFG.ORCID_AMBIENTE === "producao" ? "https://orcid.org" : "https://sandbox.orcid.org";
+// Endereço desta página sem query nem fragmento: precisa ser IGUAL ao Redirect URI cadastrado no ORCID.
+const REDIRECT_URI = location.origin + location.pathname;
+
+// Chaves do armazenamento local (só desta demo)
+const K_SESSAO = "oficina_demo_sessao";    // sessionStorage: quem está logado
+const K_STATE  = "oficina_demo_oauth";     // sessionStorage: state e nonce do login
+const K_SEGREDO = "oficina_demo_segredo";  // localStorage: segredo do HMAC (NA PRODUÇÃO: só no servidor)
+const K_URNA   = "oficina_demo_urna";      // localStorage: votos { revista: { chaveHMAC: {notas, dia} } }
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// Texto aleatório seguro (para state, nonce e segredo)
+function aleatorio(nBytes = 16) {
+  const b = crypto.getRandomValues(new Uint8Array(nBytes));
+  return Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+}
+
+// base64url -> bytes / texto
+function b64urlBytes(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
+const b64urlTexto = (s) => new TextDecoder().decode(b64urlBytes(s));
+
+// Valida o dígito verificador do ORCID (ISO 7064 MOD 11-2)
+function orcidValido(orcid) {
+  if (!/^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/.test(orcid)) return false;
+  const d = orcid.replace(/-/g, "");
+  let total = 0;
+  for (let i = 0; i < 15; i++) total = (total + Number(d[i])) * 2;
+  const r = (12 - (total % 11)) % 11;
+  return d[15] === (r === 10 ? "X" : String(r));
+}
+
+// =====================================================================
+// PASSO 1 — Login com ORCID (OpenID Connect, fluxo implícito)
+// =====================================================================
+function iniciarLoginOrcid() {
+  // state protege contra CSRF; nonce amarra o id_token a ESTA tentativa de login
+  const state = aleatorio(), nonce = aleatorio();
+  sessionStorage.setItem(K_STATE, JSON.stringify({ state, nonce }));
+  const p = new URLSearchParams({
+    client_id: CFG.ORCID_CLIENT_ID,
+    response_type: "token",      // fluxo implícito: o token volta no fragmento (#) da URL
+    scope: "openid",             // só autenticação; nenhum dado do registro é lido
+    redirect_uri: REDIRECT_URI,
+    state, nonce
+  });
+  location.assign(`${BASE_ORCID}/oauth/authorize?${p}`);
+}
+
+// Ao voltar do ORCID: lê o fragmento, confere state/nonce/aud/iss/exp e a assinatura
+async function tratarRetornoOrcid() {
+  if (!location.hash.includes("id_token=") && !location.hash.includes("error=")
+      && !location.search.includes("error=")) return;
+  const frag = new URLSearchParams(location.hash.slice(1) || location.search.slice(1));
+  history.replaceState(null, "", REDIRECT_URI);   // tira o token da barra de endereço
+  const esperado = JSON.parse(sessionStorage.getItem(K_STATE) || "null");
+  sessionStorage.removeItem(K_STATE);
+
+  if (frag.get("error")) throw new Error(`ORCID recusou o login: ${frag.get("error")}`);
+  if (!esperado || frag.get("state") !== esperado.state)
+    throw new Error("Resposta de login inesperada (state não confere).");
+
+  const idToken = frag.get("id_token");
+  const [h64, p64] = idToken.split(".");
+  const cab = JSON.parse(b64urlTexto(h64));
+  const dados = JSON.parse(b64urlTexto(p64));
+  const agora = Math.floor(Date.now() / 1000);
+
+  // Checagens do OpenID Connect sobre o conteúdo do token
+  if (dados.nonce !== esperado.nonce) throw new Error("nonce não confere.");
+  if (dados.aud !== CFG.ORCID_CLIENT_ID) throw new Error("Token emitido para outro aplicativo (aud).");
+  if (dados.iss !== BASE_ORCID) throw new Error(`Emissor inesperado: ${dados.iss}`);
+  if (dados.exp < agora) throw new Error("Token expirado.");
+  if (!orcidValido(dados.sub)) throw new Error("ORCID inválido no token.");
+
+  // Assinatura: tenta verificar no navegador com a chave pública do ORCID (JWKS).
+  // Se o navegador não conseguir buscar a chave (CORS), segue com aviso:
+  // na produção essa verificação é do servidor, e é obrigatória.
+  const assinatura = await verificarAssinatura(idToken, cab);
+
+  // Guarda só o ORCID (nome e token são descartados aqui: minimização de dados)
+  salvarSessao({ orcid: dados.sub, modo: "orcid", assinatura });
+}
+
+async function verificarAssinatura(idToken, cab) {
+  try {
+    const r = await fetch(`${BASE_ORCID}/oauth/jwks`, { headers: { Accept: "application/json" } });
+    const jwks = await r.json();
+    const jwk = (jwks.keys || []).find(k => k.kid === cab.kid) || (jwks.keys || [])[0];
+    const chave = await crypto.subtle.importKey("jwk", jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    const [h, p, s] = idToken.split(".");
+    const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", chave,
+      b64urlBytes(s), new TextEncoder().encode(`${h}.${p}`));
+    if (!ok) throw new Error("ASSINATURA_INVALIDA");
+    return "verificada";
+  } catch (e) {
+    if (e.message === "ASSINATURA_INVALIDA") throw new Error("Assinatura do token inválida.");
+    return "não verificada no navegador";
+  }
+}
+
+function simularLogin() {
+  const orcid = $("sim-orcid").value.trim().toUpperCase();
+  if (!orcidValido(orcid)) { $("login-erro").textContent = "ORCID mal formado ou com dígito verificador errado."; return; }
+  salvarSessao({ orcid, modo: "simulacao", assinatura: "-" });
+  render();
+}
+
+const salvarSessao = (s) => sessionStorage.setItem(K_SESSAO, JSON.stringify(s));
+const sessao = () => JSON.parse(sessionStorage.getItem(K_SESSAO) || "null");
+function sair() { sessionStorage.removeItem(K_SESSAO); render(); }
+
+// =====================================================================
+// PASSO 2 — Elegibilidade (extrato da NOSSA base) e voto
+// =====================================================================
+function revistasElegiveis(orcid) {
+  const extra = CFG.ORCIDS_EXTRA_DEMO || {};
+  return extra[orcid] || ELEG.orcid_revistas[orcid] || [];
+}
+
+// Segredo do HMAC. NA DEMO fica no navegador (qualquer um pode lê-lo);
+// NA PRODUÇÃO fica só no servidor, e é isso que torna a chave não reversível.
+function segredo() {
+  let s = localStorage.getItem(K_SEGREDO);
+  if (!s) { s = aleatorio(32); localStorage.setItem(K_SEGREDO, s); }
+  return s;
+}
+
+async function chaveVoto(orcid, revista) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(segredo()),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`${orcid}|${revista}`));
+  return Array.from(new Uint8Array(mac), x => x.toString(16).padStart(2, "0")).join("");
+}
+
+const urna = () => JSON.parse(localStorage.getItem(K_URNA) || "{}");
+const salvarUrna = (u) => localStorage.setItem(K_URNA, JSON.stringify(u));
+
+async function registrarVoto(revista, notas) {
+  const s = sessao();
+  // A checagem de elegibilidade é refeita no momento do voto (na produção: no servidor)
+  if (!s || !revistasElegiveis(s.orcid).includes(revista)) throw new Error("Não elegível para esta revista.");
+  const chave = await chaveVoto(s.orcid, revista);
+  const u = urna();
+  u[revista] = u[revista] || {};
+  const jaExistia = Boolean(u[revista][chave]);
+  // Guarda só as notas e o dia (sem hora, para dificultar cruzamento por horário)
+  u[revista][chave] = { notas, dia: new Date().toISOString().slice(0, 10) };
+  salvarUrna(u);
+  return jaExistia;
+}
+
+async function renderVoto() {
+  const s = sessao(), alvo = $("voto-conteudo");
+  if (!s) { alvo.innerHTML = '<p class="muted">Faça o login no passo 1.</p>'; return; }
+  const lista = revistasElegiveis(s.orcid);
+  if (!lista.length) {
+    alvo.innerHTML = `<p>Não encontramos na base nenhum trabalho com DOI associado a este ORCID.
+      Por isso não há revistas disponíveis para avaliação.</p>`;
+    return;
+  }
+  const u = urna();
+  // Marca as revistas em que esta pessoa já votou (recalculando a própria chave)
+  const ja = {};
+  for (const r of lista) ja[r] = Boolean((u[r] || {})[await chaveVoto(s.orcid, r)]);
+
+  const opcoes = lista.map(r =>
+    `<option value="${esc(r)}">${esc(ELEG.revistas[r]?.nome || r)}${ja[r] ? " (já votou)" : ""}</option>`).join("");
+  const dims = CFG.DIMENSOES.map(d => `
+    <div class="dim"><div>${esc(d.rotulo)}</div><div class="escala">
+      ${[1,2,3,4,5].map(n => `<label><input type="radio" name="d_${d.id}" value="${n}"> ${n}</label>`).join("")}
+    </div></div>`).join("");
+  alvo.innerHTML = `
+    <div class="linha"><label>Revista: <select id="sel-revista">${opcoes}</select></label></div>
+    <p class="muted">1 = muito ruim · 5 = muito bom</p>
+    ${dims}
+    <div class="linha"><button class="prim" id="btn-votar">Registrar voto anônimo</button>
+      <span id="voto-msg" class="muted"></span></div>`;
+  $("btn-votar").onclick = async () => {
+    const revista = $("sel-revista").value, notas = {};
+    for (const d of CFG.DIMENSOES) {
+      const marcado = document.querySelector(`input[name="d_${d.id}"]:checked`);
+      if (!marcado) { $("voto-msg").textContent = "Responda todas as dimensões."; return; }
+      notas[d.id] = Number(marcado.value);
+    }
+    try {
+      const substituiu = await registrarVoto(revista, notas);
+      await render();
+      $("voto-msg").textContent = substituiu
+        ? "Voto atualizado: você já tinha votado nesta revista, e o voto anterior foi substituído."
+        : "Voto registrado.";
+    } catch (e) { $("voto-msg").textContent = e.message; }
+  };
+}
+
+// =====================================================================
+// PASSO 3 — Resultados agregados, só com >= N votos
+// =====================================================================
+function renderResultados() {
+  const u = urna(), N = CFG.N_MINIMO;
+  $("nmin").textContent = N;
+  const linhas = Object.entries(ELEG.revistas).map(([id, rv]) => {
+    const votos = Object.values(u[id] || {});
+    if (votos.length < N) {
+      // Abaixo do mínimo não mostramos nem médias nem contagem exata
+      return `<tr><td>${esc(rv.nome)}</td><td colspan="${CFG.DIMENSOES.length + 1}" class="muted">
+        Votos insuficientes para exibir (mínimo ${N}).</td></tr>`;
+    }
+    const medias = CFG.DIMENSOES.map(d =>
+      (votos.reduce((a, v) => a + v.notas[d.id], 0) / votos.length)
+        .toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+    return `<tr><td>${esc(rv.nome)}</td><td class="num">${votos.length}</td>
+      ${medias.map(m => `<td class="num">${m}</td>`).join("")}</tr>`;
+  }).join("");
+  $("resultados").innerHTML = `<table><thead><tr><th>Revista</th><th>Votos</th>
+    ${CFG.DIMENSOES.map(d => `<th>${esc(d.rotulo)}</th>`).join("")}</tr></thead><tbody>${linhas}</tbody></table>`;
+}
+
+function renderUrna() {
+  const u = urna(), linhas = [];
+  for (const [rev, votos] of Object.entries(u))
+    for (const [chave, v] of Object.entries(votos))
+      linhas.push(`<tr><td>${esc(rev)}</td><td class="mono">${esc(chave)}</td>
+        <td class="mono">${esc(JSON.stringify(v.notas))}</td><td>${esc(v.dia)}</td></tr>`);
+  $("urna").innerHTML = linhas.length
+    ? `<table><thead><tr><th>Revista</th><th>Chave HMAC (no lugar do ORCID)</th><th>Notas</th><th>Dia</th></tr></thead>
+       <tbody>${linhas.join("")}</tbody></table>`
+    : '<p class="muted">Nenhum voto ainda.</p>';
+}
+
+// =====================================================================
+// Tela
+// =====================================================================
+async function render() {
+  const s = sessao();
+  $("login-deslogado").hidden = Boolean(s);
+  $("login-logado").hidden = !s;
+  $("btn-orcid").disabled = !CFG.ORCID_CLIENT_ID;
+  $("orcid-info").textContent = CFG.ORCID_CLIENT_ID
+    ? `Ambiente: ${CFG.ORCID_AMBIENTE === "producao" ? "orcid.org" : "sandbox.orcid.org"}`
+    : "Login real desativado: falta o Client ID em config_v1.js. Use o modo simulação abaixo.";
+  if (!CFG.ORCID_CLIENT_ID) $("det-sim").open = true;
+  if (s) {
+    $("orcid-atual").textContent = s.orcid;
+    const tag = $("tag-modo");
+    tag.className = "tag " + (s.modo === "orcid" ? "ok" : "sim");
+    tag.textContent = s.modo === "orcid" ? "autenticado pelo ORCID" : "simulação";
+    $("login-detalhe").textContent = s.modo === "orcid"
+      ? `Assinatura do token: ${s.assinatura}. Só o ORCID fica na sessão desta aba; nome e token são descartados.`
+      : "Login simulado: nenhuma autenticação foi feita.";
+  }
+  await renderVoto();
+  renderResultados();
+  renderUrna();
+}
+
+$("btn-orcid").onclick = iniciarLoginOrcid;
+$("btn-sim").onclick = simularLogin;
+$("sim-orcid").onkeydown = (e) => { if (e.key === "Enter") simularLogin(); };
+$("btn-sair").onclick = sair;
+$("btn-limpar").onclick = () => { localStorage.removeItem(K_URNA); render(); };
+
+(async () => {
+  try { await tratarRetornoOrcid(); }
+  catch (e) { $("login-erro").textContent = e.message; }
+  await render();
+})();
+</script>
+</body>
+</html>
